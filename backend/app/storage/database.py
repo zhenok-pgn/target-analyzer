@@ -1,11 +1,11 @@
 import os
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.storage.models import Base
-
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -48,9 +48,22 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+def check_database_connection() -> bool:
+    """Проверяет доступность базы данных."""
+
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+        return True
+
+    except SQLAlchemyError:
+        return False
+
 __all__ = [
     "Base",
     "engine",
     "SessionLocal",
     "get_db",
+    "check_database_connection",
 ]
