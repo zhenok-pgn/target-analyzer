@@ -18,5 +18,14 @@ class Settings:
         "postgresql+psycopg://target:change_this_password@localhost:5432/target",
     )
 
+    jwt_secret_key: str = os.getenv(
+        "JWT_SECRET_KEY",
+        "",
+    )
+
+    jwt_algorithm: str = "HS256"
+
+    jwt_access_token_expire_minutes: int = 60
+
 
 settings = Settings()
