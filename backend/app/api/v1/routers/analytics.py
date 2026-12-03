@@ -1,9 +1,11 @@
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, HTTPException, status
 
+from app.api.v1.dependencies import (
+    CurrentUser,
+    DatabaseSession,
+)
 from app.api.v1.schemas.analytics import (
     MetricsSnapshotResponse,
 )
@@ -12,7 +14,10 @@ from app.services.analytics_service import (
     SeriesNotFoundError,
     get_series_metrics,
 )
-from app.storage.database import get_db
+from app.services.series_service import (
+    SeriesNotFoundError as SeriesAccessError,
+    get_series,
+)
 
 
 router = APIRouter(
@@ -28,28 +33,34 @@ router = APIRouter(
 )
 def read_series_metrics(
     series_id: UUID,
-    db: Annotated[Session, Depends(get_db)],
+    db: DatabaseSession,
+    current_user: CurrentUser,
 ) -> MetricsSnapshotResponse:
-    """Получение актуальных метрик серии."""
 
     try:
+        get_series(
+            db=db,
+            series_id=series_id,
+            user_id=current_user.id,
+        )
+
         snapshot = get_series_metrics(
             db=db,
             series_id=series_id,
         )
 
-    except SeriesNotFoundError as exc:
+    except (SeriesNotFoundError, SeriesAccessError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
+            status_code=404,
             detail={
                 "code": "series_not_found",
-                "message": str(exc),
+                "message": "Series not found",
             },
         ) from exc
 
     except MetricsNotAvailableError as exc:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
+            status_code=404,
             detail={
                 "code": "metrics_not_available",
                 "message": str(exc),
