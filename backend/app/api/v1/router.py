@@ -6,6 +6,9 @@ from app.api.v1.routers.analytics import (
 from app.api.v1.routers.auth import (
     router as auth_router,
 )
+from app.api.v1.routers.calibrations import (
+    router as calibrations_router,
+)
 from app.api.v1.routers.profiles import (
     router as profiles_router,
 )
@@ -29,4 +32,5 @@ api_router.include_router(profiles_router)
 api_router.include_router(sessions_router)
 api_router.include_router(series_router)
 api_router.include_router(shots_router)
+api_router.include_router(calibrations_router)
 api_router.include_router(analytics_router)
