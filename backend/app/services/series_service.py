@@ -7,6 +7,10 @@ from sqlalchemy.orm import Session
 from app.services.session_service import get_session
 from app.storage.models import Series, ShootingSession
 
+from app.services.analytics_service import (
+    refresh_session_metrics,
+)
+
 
 class SeriesNotFoundError(LookupError):
     """Серия не найдена."""
@@ -238,12 +242,18 @@ def cancel_series(
         user_id=user_id,
     )
 
-    if session.status not in ("created", "processing"):
+    if session.status not in (
+        "created",
+        "processing",
+    ):
         raise InvalidSeriesStateError(
             "Cannot cancel a series in a closed session"
         )
 
-    if series.status not in ("created", "active"):
+    if series.status not in (
+        "created",
+        "active",
+    ):
         raise InvalidSeriesStateError(
             "Only unfinished series can be cancelled"
         )
@@ -251,9 +261,13 @@ def cancel_series(
     series.status = "cancelled"
     series.finished_at = datetime.now(timezone.utc)
 
-    # Отмена серии изменяет состав данных сессии.
     session.revision += 1
 
     db.flush()
+
+    refresh_session_metrics(
+        db=db,
+        session_id=session.id,
+    )
 
     return series

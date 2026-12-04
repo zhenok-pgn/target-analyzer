@@ -15,6 +15,9 @@ from app.api.v1.routers.sessions import (
 from app.api.v1.routers.series import (
     router as series_router,
 )
+from app.api.v1.routers.shots import (
+    router as shots_router,
+)
 
 
 api_router = APIRouter(
@@ -25,4 +28,5 @@ api_router.include_router(auth_router)
 api_router.include_router(profiles_router)
 api_router.include_router(sessions_router)
 api_router.include_router(series_router)
+api_router.include_router(shots_router)
 api_router.include_router(analytics_router)

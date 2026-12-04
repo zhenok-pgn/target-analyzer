@@ -37,3 +37,16 @@ class MetricsSnapshotResponse(BaseModel):
     revision: int
     calculated_at: datetime
     metrics: ShotMetricsResponse
+
+class SessionMetricsSnapshotResponse(BaseModel):
+    model_config = ConfigDict(
+        from_attributes=True,
+    )
+
+    id: UUID
+    session_id: UUID
+
+    revision: int
+    calculated_at: datetime
+
+    metrics: ShotMetricsResponse

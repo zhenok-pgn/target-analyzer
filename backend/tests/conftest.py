@@ -6,6 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.storage.models import Base
 
+from dotenv import load_dotenv
+
+load_dotenv()
 
 @pytest.fixture(scope="session")
 def test_engine():
