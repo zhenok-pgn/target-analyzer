@@ -1,8 +1,11 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 @dataclass(frozen=True)
 class Settings:
@@ -23,6 +26,13 @@ class Settings:
     jwt_algorithm: str = "HS256"
 
     jwt_access_token_expire_minutes: int = 60
+
+    media_root: Path = Path(
+        os.getenv(
+            "MEDIA_ROOT",
+            str(PROJECT_ROOT / "data" / "media"),
+        )
+    )
 
 
 settings = Settings()

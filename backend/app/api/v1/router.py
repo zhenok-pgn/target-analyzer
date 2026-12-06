@@ -9,6 +9,9 @@ from app.api.v1.routers.auth import (
 from app.api.v1.routers.calibrations import (
     router as calibrations_router,
 )
+from app.api.v1.routers.media import (
+    router as media_router,
+)
 from app.api.v1.routers.profiles import (
     router as profiles_router,
 )
@@ -20,6 +23,9 @@ from app.api.v1.routers.series import (
 )
 from app.api.v1.routers.shots import (
     router as shots_router,
+)
+from app.api.v1.routers.stream import (
+    router as stream_router,
 )
 
 
@@ -33,4 +39,6 @@ api_router.include_router(sessions_router)
 api_router.include_router(series_router)
 api_router.include_router(shots_router)
 api_router.include_router(calibrations_router)
+api_router.include_router(media_router)
+api_router.include_router(stream_router)
 api_router.include_router(analytics_router)
