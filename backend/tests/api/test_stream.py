@@ -67,12 +67,19 @@ def test_receive_frames(
 
         assert ready["type"] == "ready"
 
-        for index in range(1, 3):
+        dark_buffer = BytesIO()
+        Image.new("RGB", (320, 240), color="black").save(
+            dark_buffer,
+            format="JPEG",
+        )
 
-            websocket.send_bytes(
-                jpeg_frame
-            )
+        frames = [
+            (jpeg_frame, 255.0),
+            (dark_buffer.getvalue(), 0.0),
+        ]
 
+        for index, (data, expected_brightness) in enumerate(frames, start=1):
+            websocket.send_bytes(data)
             response = websocket.receive_json()
 
             assert response == {
@@ -80,6 +87,7 @@ def test_receive_frames(
                 "frame_number": index,
                 "width": 320,
                 "height": 240,
+                "mean_brightness": expected_brightness,
             }
 
 

@@ -7,6 +7,7 @@ const video = ref<HTMLVideoElement | null>(null)
 const state = ref<'off' | 'opening' | 'connecting' | 'online'>('off')
 const error = ref('')
 const received = ref(0)
+const brightness = ref<number | null>(null)
 
 const labels = {
   off: 'Камера выключена',
@@ -43,6 +44,7 @@ async function start() {
   const attempt = ++generation
   error.value = ''
   received.value = 0
+  brightness.value = null
   state.value = 'opening'
 
   try {
@@ -125,6 +127,11 @@ async function start() {
           sendFrame()
         } else if (message.type === 'frame_received') {
           received.value = message.frame_number
+
+          const value = message.mean_brightness
+          brightness.value =
+            typeof value === 'number' && Number.isFinite(value) ? value : null
+
           window.clearTimeout(timer)
           timer = window.setTimeout(sendFrame, 100)
         } else if (message.type === 'error') {
@@ -174,9 +181,19 @@ onBeforeUnmount(stop)
         </button>
         <span class="text-body-secondary small" role="status">{{ label }}</span>
       </div>
-      <p v-if="state === 'online'" class="small text-body-secondary mb-0 mt-2">
-        Сервер принял кадров: {{ received }}
-      </p>
+      <dl v-if="state === 'online'" class="row g-2 small mt-3 mb-0">
+        <div class="col-12 col-sm-6">
+          <dt class="text-body-secondary fw-normal">Принято кадров</dt>
+          <dd class="mb-0">{{ received }}</dd>
+        </div>
+
+        <div class="col-12 col-sm-6">
+          <dt class="text-body-secondary fw-normal">Средняя яркость</dt>
+          <dd class="mb-0">
+            {{ brightness === null ? '—' : `${brightness.toFixed(1)} / 255` }}
+          </dd>
+        </div>
+      </dl>
       <p v-if="error" class="mt-2 mb-0" role="alert">{{ error }}</p>
     </div>
   </section>

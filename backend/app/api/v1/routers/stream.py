@@ -25,6 +25,7 @@ from app.services.session_service import (
     get_session,
 )
 from app.storage.database import SessionLocal
+from app.domain.image_processing.quality import mean_brightness
 
 
 router = APIRouter(
@@ -127,6 +128,16 @@ def parse_auth_message(message: dict) -> str:
     return token
 
 
+def process_stream_frame(data: bytes) -> dict[str, int | float]:
+    """Декодирует кадр и готовит результат для ответа WebSocket."""
+    frame = decode_frame(data)
+
+    return {
+        "width": frame.width,
+        "height": frame.height,
+        "mean_brightness": mean_brightness(frame),
+    }
+
 @router.websocket(
     "/sessions/{session_id}/stream"
 )
@@ -200,8 +211,8 @@ async def receive_stream(
             )
 
             try:
-                frame = await run_in_threadpool(
-                    decode_frame,
+                result = await run_in_threadpool(
+                    process_stream_frame,
                     data,
                 )
 
@@ -229,8 +240,7 @@ async def receive_stream(
                 {
                     "type": "frame_received",
                     "frame_number": frame_number,
-                    "width": frame.width,
-                    "height": frame.height,
+                    **result,
                 }
             )
 
