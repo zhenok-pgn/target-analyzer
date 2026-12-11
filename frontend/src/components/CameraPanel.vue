@@ -3,35 +3,72 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { token } from '../api'
 
 const props = defineProps<{ sessionId: string }>()
+
+type Source = 'camera' | 'file'
+type State = 'off' | 'opening' | 'connecting' | 'online'
+
+const source = ref<Source>('camera')
+const state = ref<State>('off')
 const video = ref<HTMLVideoElement | null>(null)
-const state = ref<'off' | 'opening' | 'connecting' | 'online'>('off')
-const error = ref('')
+const file = ref<File | null>(null)
+
 const received = ref(0)
 const brightness = ref<number | null>(null)
+const error = ref('')
+const notice = ref('')
 
-const labels = {
-  off: 'Камера выключена',
-  opening: 'Запрашиваем камеру…',
-  connecting: 'Камера включена. Подключаемся к серверу…',
-  online: 'Камера подключена к серверу',
-}
-const label = computed(() => labels[state.value])
+const active = computed(() => state.value !== 'off')
+const statusText = computed(() => {
+  switch (state.value) {
+    case 'opening':
+      return source.value === 'camera' ? 'Открываем камеру…' : 'Открываем видео…'
+    case 'connecting':
+      return 'Подключаемся к серверу…'
+    case 'online':
+      return 'Передача кадров'
+    default:
+      return notice.value
+  }
+})
 
 let generation = 0
-let stream: MediaStream | null = null
 let socket: WebSocket | null = null
+let media: MediaStream | null = null
+let fileUrl: string | null = null
 let timer: number | undefined
 
-function stop() {
+function stop(message = '') {
   generation++
   window.clearTimeout(timer)
-  const previous = socket
+
+  const ws = socket
   socket = null
-  previous?.close()
-  stream?.getTracks().forEach(track => track.stop())
-  stream = null
-  if (video.value) video.value.srcObject = null
+  ws?.close()
+
+  if (media) {
+    for (const track of media.getTracks()) {
+      track.onended = null
+      track.stop()
+    }
+    media = null
+  }
+
+  const player = video.value
+  if (player) {
+    player.onerror = null
+    player.pause()
+    player.srcObject = null
+    player.removeAttribute('src')
+    player.load()
+  }
+
+  if (fileUrl) {
+    URL.revokeObjectURL(fileUrl)
+    fileUrl = null
+  }
+
   state.value = 'off'
+  notice.value = message
 }
 
 function fail(message: string) {
@@ -39,93 +76,160 @@ function fail(message: string) {
   error.value = message
 }
 
-async function start() {
-  if (state.value !== 'off') return
-  const attempt = ++generation
+function selectFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  file.value = input.files?.[0] ?? null
+  clearResult()
+}
+
+function clearResult() {
   error.value = ''
+  notice.value = ''
   received.value = 0
   brightness.value = null
+}
+
+async function start() {
+  const player = video.value
+  if (!player || active.value) return
+
+  clearResult()
+
+  if (source.value === 'file' && !file.value) {
+    error.value = 'Выберите видеофайл.'
+    return
+  }
+
+  const attempt = ++generation
   state.value = 'opening'
 
+  function isCurrent() {
+    return attempt === generation
+  }
+
+  function setDeadline(message: string) {
+    window.clearTimeout(timer)
+    timer = window.setTimeout(() => {
+      if (isCurrent()) fail(message)
+    }, 15_000)
+  }
+
   try {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Камера недоступна. Откройте приложение через HTTPS или localhost.')
+    if (source.value === 'camera') {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Для камеры откройте приложение через HTTPS или localhost.')
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+      })
+
+      if (!isCurrent()) {
+        stream.getTracks().forEach(track => track.stop())
+        return
+      }
+
+      media = stream
+      player.srcObject = stream
+
+      for (const track of stream.getVideoTracks()) {
+        track.onended = () => {
+          if (isCurrent()) fail('Камера отключена устройством.')
+        }
+      }
+    } else {
+      const selected = file.value
+      if (!selected) throw new Error('Выберите видеофайл.')
+
+      fileUrl = URL.createObjectURL(selected)
+      player.src = fileUrl
+      player.load()
     }
 
-    const media = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-    })
-
-    // Пользователь мог уйти со страницы, пока браузер запрашивал разрешение.
-    if (attempt !== generation) {
-      media.getTracks().forEach(track => track.stop())
-      return
+    player.onerror = () => {
+      if (isCurrent()) {
+        fail('Браузер не смог прочитать видео. Проверьте формат и кодек файла.')
+      }
     }
 
-    stream = media
-    const player = video.value
-    if (!player) throw new Error('Не удалось открыть область просмотра.')
-    player.srcObject = media
-    await player.play()
-    if (attempt !== generation) return
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Не удалось подготовить захват кадров.')
 
-    media.getVideoTracks()[0]?.addEventListener('ended', () => {
-      if (attempt === generation) fail('Камера отключена устройством.')
-    }, { once: true })
-
-    state.value = 'connecting'
     const url = new URL(`/api/v1/sessions/${props.sessionId}/stream`, location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
 
     const ws = new WebSocket(url)
     socket = ws
-    const canvas = document.createElement('canvas')
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Браузер не поддерживает захват кадров.')
-
-    function setDeadline() {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        if (attempt === generation) fail('Сервер не ответил. Подключите камеру повторно.')
-      }, 15000)
-    }
+    state.value = 'connecting'
+    setDeadline('Сервер не подтвердил подключение.')
 
     function sendFrame() {
-      if (attempt !== generation || ws.readyState !== WebSocket.OPEN) return
-      if (!player || !context || !player.videoWidth || !player.videoHeight) {
-        fail('Камера не вернула изображение.')
+      if (!isCurrent() || ws.readyState !== WebSocket.OPEN || !player || !context) {
         return
       }
 
-      if (canvas.width !== player.videoWidth || canvas.height !== player.videoHeight) {
-        canvas.width = player.videoWidth
-        canvas.height = player.videoHeight
+      // Проверяем окончание после подтверждения предыдущего кадра.
+      if (source.value === 'file' && player.ended) {
+        stop('Воспроизведение завершено.')
+        return
       }
-      context.drawImage(player, 0, 0)
-      setDeadline()
-      canvas.toBlob(blob => {
-        if (attempt !== generation || ws.readyState !== WebSocket.OPEN) return
-        if (!blob) {
-          fail('Не удалось подготовить кадр.')
-          return
-        }
-        ws.send(blob)
-      }, 'image/jpeg', 0.8)
+
+      const width = player.videoWidth
+      const height = player.videoHeight
+      if (!width || !height) {
+        fail('Источник не вернул изображение.')
+        return
+      }
+
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width
+        canvas.height = height
+      }
+
+      try {
+        context.drawImage(player, 0, 0)
+        setDeadline('Сервер не подтвердил получение кадра.')
+
+        canvas.toBlob(blob => {
+          if (!isCurrent() || ws.readyState !== WebSocket.OPEN) return
+          if (!blob) {
+            fail('Не удалось закодировать кадр.')
+            return
+          }
+
+          ws.send(blob)
+        }, 'image/jpeg', 0.8)
+      } catch {
+        fail('Не удалось прочитать текущий кадр.')
+      }
     }
 
-    setDeadline()
     ws.onopen = () => {
-      if (attempt === generation) ws.send(JSON.stringify({ access_token: token.value }))
+      if (isCurrent()) {
+        ws.send(JSON.stringify({ access_token: token.value }))
+      }
     }
-    ws.onmessage = event => {
-      if (attempt !== generation) return
+
+    ws.onmessage = async event => {
+      if (!isCurrent()) return
+
       try {
         const message = JSON.parse(event.data)
+
         if (message.type === 'ready') {
+          // Файл начинает воспроизводиться только после готовности сервера.
+          setDeadline('Источник не начал воспроизведение.')
+          await player.play()
+          if (!isCurrent()) return
+
           state.value = 'online'
           sendFrame()
-        } else if (message.type === 'frame_received') {
+          return
+        }
+
+        if (message.type === 'frame_received') {
           received.value = message.frame_number
 
           const value = message.mean_brightness
@@ -134,59 +238,125 @@ async function start() {
 
           window.clearTimeout(timer)
           timer = window.setTimeout(sendFrame, 100)
-        } else if (message.type === 'error') {
-          fail('Сервер отклонил кадр. Остановлена передача.')
+          return
+        }
+
+        if (message.type === 'error') {
+          fail('Сервер отклонил кадр.')
         }
       } catch {
-        fail('Некорректный ответ сервера.')
+        if (isCurrent()) fail('Не удалось начать воспроизведение или обработать ответ сервера.')
       }
     }
+
     ws.onerror = () => {
-      if (attempt === generation) fail('Не удалось установить связь с сервером.')
+      if (isCurrent()) fail('Не удалось установить связь с сервером.')
     }
+
     ws.onclose = event => {
-      if (attempt !== generation) return
-      fail(event.code === 1008
-        ? 'Сервер закрыл соединение. Проверьте вход и состояние сессии.'
-        : 'Соединение с сервером закрыто.')
+      if (!isCurrent()) return
+
+      if (event.code === 1008) {
+        fail('Сервер закрыл соединение. Проверьте вход и состояние сессии.')
+      } else if (event.code === 1009) {
+        fail('Кадр превышает допустимый размер. Выберите меньшее разрешение.')
+      } else {
+        fail('Соединение с сервером закрыто.')
+      }
     }
   } catch (cause) {
-    if (attempt !== generation) return
+    if (!isCurrent()) return
+
     if (cause instanceof DOMException && cause.name === 'NotAllowedError') {
       fail('Разрешите доступ к камере в настройках браузера.')
     } else {
-      fail(cause instanceof Error ? cause.message : 'Не удалось включить камеру.')
+      fail(cause instanceof Error ? cause.message : 'Не удалось открыть источник.')
     }
   }
 }
 
-onBeforeUnmount(stop)
+onBeforeUnmount(() => stop())
 </script>
 
 <template>
   <section class="card">
     <div class="card-body">
-      <h2 class="h5">Камера</h2>
+      <h2 class="h5 mb-3">Видеопоток</h2>
+
+      <fieldset class="mb-3" :disabled="active">
+        <legend class="form-label fs-6">Источник</legend>
+
+        <div class="form-check form-check-inline">
+          <input
+            id="source-camera"
+            v-model="source"
+            class="form-check-input"
+            type="radio"
+            name="video-source"
+            value="camera"
+            @change="clearResult"
+          />
+          <label for="source-camera" class="form-check-label">Камера</label>
+        </div>
+
+        <div class="form-check form-check-inline">
+          <input
+            id="source-file"
+            v-model="source"
+            class="form-check-input"
+            type="radio"
+            name="video-source"
+            value="file"
+            @change="clearResult"
+          />
+          <label for="source-file" class="form-check-label">Тестовое видео</label>
+        </div>
+      </fieldset>
+
+      <div v-show="source === 'file'" class="mb-3">
+        <label for="test-video" class="form-label">Видеофайл</label>
+        <input
+          id="test-video"
+          class="form-control"
+          type="file"
+          accept="video/*"
+          :disabled="active"
+          @change="selectFile"
+        />
+      </div>
+
       <div class="ratio ratio-16x9 bg-dark rounded overflow-hidden">
-        <video ref="video" muted autoplay playsinline class="object-fit-contain"
-          aria-label="Изображение с камеры"></video>
+        <video
+          ref="video"
+          muted
+          playsinline
+          class="object-fit-contain"
+          aria-label="Предпросмотр видеопотока"
+        ></video>
       </div>
 
       <div class="d-flex flex-wrap gap-3 align-items-center mt-3">
-        <button v-if="state === 'off'" class="btn btn-dark" @click="start">
-          Включить камеру
+        <button
+          v-if="!active"
+          class="btn btn-dark"
+          :disabled="source === 'file' && !file"
+          @click="start"
+        >
+          {{ source === 'camera' ? 'Включить камеру' : 'Запустить видео' }}
         </button>
-        <button v-else class="btn btn-outline-secondary" @click="stop">
-          Остановить камеру
+
+        <button v-else class="btn btn-outline-secondary" @click="stop('Передача остановлена.')">
+          Остановить
         </button>
-        <span class="text-body-secondary small" role="status">{{ label }}</span>
+
+        <span class="text-body-secondary small" role="status">{{ statusText }}</span>
       </div>
-      <dl v-if="state === 'online'" class="row g-2 small mt-3 mb-0">
+
+      <dl v-if="received > 0" class="row g-2 small mt-3 mb-0">
         <div class="col-12 col-sm-6">
           <dt class="text-body-secondary fw-normal">Принято кадров</dt>
           <dd class="mb-0">{{ received }}</dd>
         </div>
-
         <div class="col-12 col-sm-6">
           <dt class="text-body-secondary fw-normal">Средняя яркость</dt>
           <dd class="mb-0">
@@ -194,6 +364,7 @@ onBeforeUnmount(stop)
           </dd>
         </div>
       </dl>
+
       <p v-if="error" class="mt-2 mb-0" role="alert">{{ error }}</p>
     </div>
   </section>

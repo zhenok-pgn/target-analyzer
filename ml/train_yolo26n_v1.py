@@ -83,7 +83,7 @@ def main():
     print(f"Обучение на GPU: {torch.cuda.get_device_name(0)}")
     data_yaml = prepare_dataset(args.workspace, args.project, args.version)
 
-    model = YOLO("yolo26n.pt")
+    model = YOLO("yolo26s.pt")
     model.train(
         data=str(data_yaml),
         device=0,
@@ -92,7 +92,7 @@ def main():
         batch=args.batch,
         workers=1,
         project=str(PROJECT_ROOT / "ml" / "runs"),
-        name=f"{args.project}_v{args.version}_yolo26n",
+        name=f"{args.project}_v{args.version}_yolo26s",
     )
 
     print(f"Лучшие веса: {model.trainer.best}")
