@@ -1,0 +1,13 @@
+{
+  "frame_size": [1080, 1920],
+  "sheet_width_mm": 180,
+  "sheet_height_mm": 220,
+  "corners_px": [
+    [268, 569],
+    [948, 549],
+    [965, 1331],
+    [286, 1349]
+  ],
+  "aim_x_mm": 90,
+  "aim_y_mm": 110
+}
