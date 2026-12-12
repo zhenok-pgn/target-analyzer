@@ -1,310 +1,320 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { api, signOut, token, type Series, type Session } from '../api'
-import { useTask } from '../useTask'
+import { api, signOut, token, type Series } from '../api'
+import ShotEditor from './ShotEditor.vue'
 
-type ShotStatus = 'active' | 'false'
+type Box = [number, number, number, number]
 
-interface Shot {
-  id: string
-  shot_number: number
-  x_mm: string | number
-  y_mm: string | number
-  status: ShotStatus
-  is_double_hit: boolean
+interface Detection {
+  id: number
+  first: number
+  elapsed_ms: number
+  box: Box
+  final_box: Box | null
+  observations: number
+  initial: boolean
+  position: 'observed' | 'estimated' | 'unknown'
 }
 
-interface ShotChanges {
-  x_mm?: string
-  y_mm?: string
-  status?: ShotStatus
-  is_double_hit?: boolean
+interface Report {
+  last: number | null
+  events: Detection[]
+  frames: number
+  checked: number
 }
 
 const props = defineProps<{ sessionId: string }>()
-
-const session = ref<Session | null>(null)
+const base = `/sessions/${props.sessionId}`
 const series = ref<Series[]>([])
-const selectedId = ref('')
-const shots = ref<Shot[]>([])
-const shotsLoaded = ref(false)
+const scope = ref('')
+const report = ref<Report | null>(null)
+const selected = ref(0)
+const finalImage = ref('')
+const firstImage = ref('')
+const loading = ref(false)
+const error = ref('')
+const imageError = ref('')
+const manual = ref(false)
+const current = computed(() => report.value?.events[selected.value])
 
-const editing = ref<Shot | null>(null)
-const x = ref('')
-const y = ref('')
-const included = ref(true)
-const doubleHit = ref(false)
-const notice = ref('')
+let generation = 0
+let selection = 0
+let active = true
+let imageRequest: AbortController | null = null
 
-const { busy, error, run } = useTask()
-
-const completedSeries = computed(() =>
-  series.value.filter(item => item.status === 'completed'),
-)
-
-async function readShots(id: string) {
-  shotsLoaded.value = false
-  shots.value = []
-  editing.value = null
-
-  shots.value = await api<Shot[]>(
-    `/series/${id}/shots?include_false=true`,
-  )
-  shotsLoaded.value = true
+function release(url: string) {
+  if (url) URL.revokeObjectURL(url)
 }
 
-function load() {
-  void run(async () => {
-    const path = `/sessions/${props.sessionId}`
-    const [current, list] = await Promise.all([
-      api<Session>(path),
-      api<Series[]>(`${path}/series`),
-    ])
-
-    session.value = current
-    series.value = list
-
-    if (current.status !== 'completed') return
-
-    selectedId.value = completedSeries.value[0]?.id ?? ''
-    if (selectedId.value) await readShots(selectedId.value)
-  })
-}
-
-function selectSeries(event: Event) {
-  const id = (event.target as HTMLSelectElement).value
-  selectedId.value = id
-  notice.value = ''
-  void run(() => readShots(id))
-}
-
-function edit(shot: Shot) {
-  editing.value = shot
-  x.value = String(shot.x_mm)
-  y.value = String(shot.y_mm)
-  included.value = shot.status === 'active'
-  doubleHit.value = shot.is_double_hit
-  error.value = ''
-  notice.value = ''
-}
-
-function coordinate(raw: string): string {
-  const value = raw.trim().replace(',', '.')
-
-  // Формат совпадает с серверной схемой Decimal(12, 4).
-  if (!/^[+-]?\d{1,8}(?:\.\d{1,4})?$/.test(value)) {
-    throw new Error(
-      'Введите координаты в миллиметрах: до 8 цифр перед запятой и до 4 после.',
-    )
-  }
-  return value
-}
-
-async function patchShot(seriesId: string, shotId: string, changes: ShotChanges) {
-  // Общая функция api() проекта пока поддерживает только GET и POST.
+async function fetchImage(number: number, signal?: AbortSignal) {
   const bearer = token.value
-  let response: Response
+  const resp = await fetch(`/api/v1${base}/review/frames/${number}`, {
+    headers: { Authorization: `Bearer ${bearer}` },
+    signal,
+  })
+  if (resp.status === 401 && bearer && token.value === bearer) signOut()
+  if (!resp.ok) throw new Error(`Кадр ${number}: HTTP ${resp.status}`)
+  return URL.createObjectURL(await resp.blob())
+}
+
+async function choose(index: number) {
+  const event = report.value?.events[index]
+  if (!event) return
+
+  selected.value = index
+  const attempt = ++selection
+  imageRequest?.abort()
+  imageRequest = new AbortController()
+
+  release(firstImage.value)
+  firstImage.value = ''
+  imageError.value = ''
 
   try {
-    response = await fetch(`/api/v1/series/${seriesId}/shots/${shotId}`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${bearer}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(changes),
-    })
-  } catch {
-    throw new Error('Нет связи с сервером. Проверьте подключение и повторите.')
+    const url = await fetchImage(event.first, imageRequest.signal)
+    if (!active || attempt !== selection) {
+      release(url)
+      return
+    }
+    firstImage.value = url
+  } catch (cause) {
+    if (active && attempt === selection) {
+      imageError.value = cause instanceof Error ? cause.message : 'Ошибка загрузки кадра.'
+    }
   }
-
-  if (response.status === 401) {
-    if (bearer && token.value === bearer) signOut()
-    throw new Error('Срок входа истёк. Войдите снова.')
-  }
-  if (response.status === 404) throw new Error('Серия или попадание не найдены.')
-  if (response.status === 409) throw new Error('Сервер отклонил изменение в текущем состоянии серии.')
-  if (response.status === 422) throw new Error('Проверьте значения полей.')
-  if (!response.ok) throw new Error(`Ошибка сохранения (HTTP ${response.status}).`)
-
-  return await response.json() as Shot
 }
 
-function save() {
-  const shot = editing.value
-  if (!shot) return
+async function loadReport() {
+  const attempt = ++generation
+  ++selection
+  imageRequest?.abort()
+  loading.value = true
+  error.value = ''
+  imageError.value = ''
+  report.value = null
+  selected.value = 0
 
-  void run(async () => {
-    const nextX = coordinate(x.value)
-    const nextY = coordinate(y.value)
-    const status: ShotStatus = included.value ? 'active' : 'false'
-    const changes: ShotChanges = {}
+  release(finalImage.value)
+  release(firstImage.value)
+  finalImage.value = ''
+  firstImage.value = ''
 
-    if (Number(nextX) !== Number(shot.x_mm)) changes.x_mm = nextX
-    if (Number(nextY) !== Number(shot.y_mm)) changes.y_mm = nextY
-    if (status !== shot.status) changes.status = status
-    if (doubleHit.value !== shot.is_double_hit) {
-      changes.is_double_hit = doubleHit.value
-    }
+  try {
+    const query = scope.value ? `?series_id=${encodeURIComponent(scope.value)}` : ''
+    const result = await api<Report>(`${base}/review${query}`, { method: 'POST' })
+    if (!active || attempt !== generation) return
 
-    if (Object.keys(changes).length === 0) {
-      editing.value = null
-      notice.value = 'Изменений нет.'
+    report.value = result
+    if (result.last === null) return
+
+    const url = await fetchImage(result.last)
+    if (!active || attempt !== generation) {
+      release(url)
       return
     }
 
-    const updated = await patchShot(selectedId.value, shot.id, changes)
-    shots.value = shots.value.map(item => item.id === updated.id ? updated : item)
-    editing.value = null
-    notice.value = `Изменения попадания № ${updated.shot_number} сохранены.`
-  })
+    finalImage.value = url
+    if (result.events.length) await choose(0)
+  } catch (cause) {
+    if (active && attempt === generation) {
+      error.value = cause instanceof Error ? cause.message : 'Не удалось получить итог.'
+    }
+  } finally {
+    if (active && attempt === generation) loading.value = false
+  }
 }
 
-onMounted(load)
+async function open() {
+  try {
+    series.value = (await api<Series[]>(`${base}/series`))
+      .filter(item => item.status === 'completed')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось получить серии.'
+    return
+  }
+  if (active) await loadReport()
+}
+
+function boxStyle(box: Box) {
+  return {
+    left: `${box[0] * 100}%`,
+    top: `${box[1] * 100}%`,
+    width: `${(box[2] - box[0]) * 100}%`,
+    height: `${(box[3] - box[1]) * 100}%`,
+  }
+}
+
+function label(event: Detection) {
+  if (event.initial) return 'На первом кадре'
+  if (event.observations === 1 || event.position === 'unknown') return 'Проверить'
+  return 'Обнаружено'
+}
+
+onMounted(open)
+
+onBeforeUnmount(() => {
+  active = false
+  imageRequest?.abort()
+  release(finalImage.value)
+  release(firstImage.value)
+})
 </script>
 
 <template>
-  <RouterLink to="/sessions" class="link-secondary">К списку сессий</RouterLink>
-
-  <div class="my-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
-    <div>
-      <h1 class="h3 mb-1">Редактор попаданий</h1>
-      <p v-if="session" class="mb-0 text-body-secondary text-break">
-        {{ session.name }}
-      </p>
-    </div>
-
-    <RouterLink
-      v-if="session?.status === 'completed'"
-      :to="{ name: 'workspace', params: { id: session.id } }"
-      class="btn btn-outline-secondary"
-    >
-      Результаты сессии
-    </RouterLink>
+  <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
+    <RouterLink to="/sessions" class="link-secondary">К списку сессий</RouterLink>
+    <button class="btn btn-sm btn-outline-secondary" @click="manual = !manual">
+      {{ manual ? 'К разбору записи' : 'Ручной редактор' }}
+    </button>
   </div>
 
-  <p v-if="error" class="alert alert-secondary" role="alert">{{ error }}</p>
-  <p v-if="notice" class="small text-body-secondary" role="status">{{ notice }}</p>
+  <ShotEditor v-if="manual" :session-id="sessionId" />
 
-  <template v-if="!session">
-    <p v-if="busy" role="status">Загружаем сессию…</p>
-    <button v-else class="btn btn-outline-secondary" @click="load">
-      Повторить загрузку
-    </button>
-  </template>
-
-  <p v-else-if="session.status !== 'completed'" class="text-body-secondary">
-    Редактор доступен после завершения сессии.
-  </p>
-
-  <p v-else-if="!completedSeries.length" class="text-body-secondary">
-    В этой сессии нет завершённых серий.
-  </p>
-
-  <section v-else class="card card-body gap-3">
-    <label>
-      Серия
+  <section v-else>
+    <div class="d-flex flex-wrap gap-3 align-items-center mb-3">
+      <h1 class="h3 mb-0">Итог по записи</h1>
       <select
-        class="form-select mt-1"
-        :value="selectedId"
-        :disabled="busy || !!editing"
-        @change="selectSeries"
+        v-model="scope"
+        class="form-select w-auto"
+        aria-label="Область разбора"
+        :disabled="loading"
+        @change="loadReport"
       >
-        <option v-for="item in completedSeries" :key="item.id" :value="item.id">
+        <option value="">Вся сессия</option>
+        <option v-for="item in series" :key="item.id" :value="item.id">
           Серия {{ item.number }}
         </option>
       </select>
-    </label>
-
-    <template v-if="!shotsLoaded">
-      <p v-if="busy" class="mb-0" role="status">Загружаем попадания…</p>
-      <button
-        v-else
-        class="btn btn-outline-secondary align-self-start"
-        @click="run(() => readShots(selectedId))"
-      >
-        Повторить загрузку попаданий
-      </button>
-    </template>
-
-    <p v-else-if="!shots.length" class="mb-0 text-body-secondary">
-      В этой серии нет зарегистрированных попаданий.
-    </p>
-
-    <form v-else-if="editing" class="vstack gap-3" @submit.prevent="save">
-      <h2 class="h5 mb-0">Попадание № {{ editing.shot_number }}</h2>
-
-      <fieldset :disabled="busy" class="vstack gap-3">
-        <div class="row g-2">
-          <label class="col-12 col-sm-6">
-            X, мм
-            <input v-model="x" class="form-control mt-1" required />
-          </label>
-          <label class="col-12 col-sm-6">
-            Y, мм
-            <input v-model="y" class="form-control mt-1" required />
-          </label>
-        </div>
-
-        <label class="form-check">
-          <input v-model="included" type="checkbox" class="form-check-input" />
-          <span class="form-check-label">Учитывать в результатах</span>
-        </label>
-
-        <label class="form-check">
-          <input v-model="doubleHit" type="checkbox" class="form-check-input" />
-          <span class="form-check-label">Двойное попадание</span>
-        </label>
-
-        <div class="d-flex flex-wrap gap-2">
-          <button type="submit" class="btn btn-dark">Сохранить</button>
-          <button
-            type="button"
-            class="btn btn-outline-secondary"
-            @click="editing = null; error = ''"
-          >
-            Отмена
-          </button>
-        </div>
-      </fieldset>
-    </form>
-
-    <div v-else class="table-responsive">
-      <table class="table table-sm align-middle mb-0">
-        <caption class="visually-hidden">Попадания выбранной серии</caption>
-        <thead>
-          <tr>
-            <th scope="col">№</th>
-            <th scope="col">X, мм</th>
-            <th scope="col">Y, мм</th>
-            <th scope="col">Состояние</th>
-            <th scope="col"><span class="visually-hidden">Действия</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="shot in shots" :key="shot.id">
-            <th scope="row">{{ shot.shot_number }}</th>
-            <td>{{ shot.x_mm }}</td>
-            <td>{{ shot.y_mm }}</td>
-            <td>
-              {{ shot.status === 'active' ? 'Учтено' : 'Исключено' }}
-              <span v-if="shot.is_double_hit"> · двойное</span>
-            </td>
-            <td class="text-end">
-              <button
-                type="button"
-                class="btn btn-sm btn-outline-secondary"
-                :aria-label="`Изменить попадание № ${shot.shot_number}`"
-                @click="edit(shot)"
-              >
-                Изменить
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
     </div>
+
+    <div v-if="error" class="alert alert-secondary" role="alert">
+      {{ error }}
+      <button class="btn btn-sm btn-outline-secondary ms-2" @click="open">
+        Повторить
+      </button>
+    </div>
+
+    <p v-if="loading" role="status">Готовим результат распознавания…</p>
+
+    <template v-else-if="report">
+      <p v-if="!report.frames">В выбранной записи нет кадров.</p>
+
+      <template v-else>
+        <p class="text-body-secondary">
+          Сохранено кадров: {{ report.frames }} · Проверено моделью: {{ report.checked }}
+        </p>
+
+        <div class="row g-3">
+          <div class="col-12 col-lg-6">
+            <section class="card card-body">
+              <h2 class="h5">Итоговый кадр № {{ report.last }}</h2>
+
+              <div v-if="finalImage" class="position-relative">
+                <img :src="finalImage" alt="Итоговый кадр" class="w-100 d-block" />
+
+                <template v-for="(event, index) in report.events" :key="event.id">
+                  <button
+                    v-if="event.final_box"
+                    type="button"
+                    class="position-absolute bg-transparent p-0 border"
+                    :class="index === selected ? 'border-warning border-3' : 'border-white'"
+                    :style="boxStyle(event.final_box)"
+                    :aria-label="`Выбрать отметку ${event.id}`"
+                    @click="choose(index)"
+                  />
+                </template>
+              </div>
+
+              <p v-if="current?.position === 'unknown'" class="small mt-2 mb-0">
+                Положение выбранной отметки на итоговом кадре требует проверки.
+              </p>
+              <p v-else-if="current?.position === 'estimated'" class="small mt-2 mb-0">
+                Положение перенесено с кадра обнаружения.
+              </p>
+            </section>
+          </div>
+
+          <div class="col-12 col-lg-6">
+            <section class="card card-body">
+              <h2 class="h5">
+                {{ current ? `Первое обнаружение № ${current.id}` : 'Первое обнаружение' }}
+              </h2>
+              <p v-if="!current" class="mb-0">Модель не обнаружила пробоин.</p>
+              <template v-else>
+                <p class="small text-body-secondary">
+                  Кадр {{ current.first }} · {{ (current.elapsed_ms / 1000).toFixed(2) }} с
+                  от начала выбранной записи
+                </p>
+
+                <div v-if="firstImage" class="position-relative">
+                  <img :src="firstImage" alt="Кадр первого обнаружения" class="w-100 d-block" />
+                  <span
+                    class="position-absolute border border-warning border-3 pe-none"
+                    :style="boxStyle(current.box)"
+                  ></span>
+                </div>
+                <p v-else-if="imageError" role="alert">
+                  {{ imageError }}
+                  <button class="btn btn-sm btn-outline-secondary" @click="choose(selected)">
+                    Повторить
+                  </button>
+                </p>
+                <p v-else role="status">Загружаем кадр…</p>
+              </template>
+            </section>
+          </div>
+        </div>
+
+        <template v-if="report.events.length">
+          <div class="d-flex flex-wrap gap-2 my-3">
+            <button
+              class="btn btn-outline-secondary"
+              :disabled="selected === 0"
+              @click="choose(selected - 1)"
+            >
+              Предыдущая
+            </button>
+            <button
+              class="btn btn-outline-secondary"
+              :disabled="selected + 1 >= report.events.length"
+              @click="choose(selected + 1)"
+            >
+              Следующая
+            </button>
+          </div>
+
+          <div class="table-responsive">
+            <table class="table table-sm align-middle">
+              <thead>
+                <tr>
+                  <th>Отметка</th>
+                  <th>Первый кадр</th>
+                  <th>Наблюдений</th>
+                  <th>Состояние</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(event, index) in report.events"
+                  :key="event.id"
+                  :class="{ 'table-active': index === selected }"
+                >
+                  <td>
+                    <button class="btn btn-sm btn-outline-secondary" @click="choose(index)">
+                      № {{ event.id }}
+                    </button>
+                  </td>
+                  <td>{{ event.first }}</td>
+                  <td>{{ event.observations }}</td>
+                  <td>{{ label(event) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </template>
+    </template>
   </section>
 </template>
