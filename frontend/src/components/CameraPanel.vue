@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 
 import VideoPanel from './VideoPanel.vue'
-import ImageComparisonPanel from './ImageComparisonPanel.vue'
+import ImageAnalysisPanel from './ImageAnalysisPanel.vue'
 
 defineProps<{
   sessionId: string
@@ -58,7 +58,7 @@ const mode = ref<SourceMode>('video')
       :session-id="sessionId"
     />
 
-    <ImageComparisonPanel
+    <ImageAnalysisPanel
       v-else
       :session-id="sessionId"
     />

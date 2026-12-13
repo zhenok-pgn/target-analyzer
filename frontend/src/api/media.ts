@@ -27,30 +27,70 @@ export interface MediaUploadResponse extends MediaAsset {
   height: number
 }
 
-export interface ComparisonRequest {
+export interface ImageAnalysisRequest {
   reference_id: string
   current_id: string
 
-  threshold: number
-  min_area: number
+  // Если не задано, масштаб определяется по рамке листа.
+  mm_per_pixel?: number
+
+  // Если не задано, берётся калибр сессии (или 9 мм).
+  bullet_diameter_mm?: number
+
+  min_hole_diameter_mm: number
+  max_hole_diameter_mm: number
+  min_intensity_drop: number
 }
 
-export interface ComparisonResult {
+export interface DetectedShot {
+  number: number
+
+  // Миллиметры относительно точки прицеливания, ось Y вниз.
+  x_mm: number
+  y_mm: number
+
+  radius_mm: number
+  confidence: number
+}
+
+export interface ShotMetrics {
+  shot_count: number
+
+  mean_x_mm: number
+  mean_y_mm: number
+
+  std_x_mm: number
+  std_y_mm: number
+
+  mean_radius_mm: number
+  extreme_spread_mm: number
+  r50_mm: number
+
+  displacement_mm: number
+  azimuth_deg: number
+}
+
+export interface ImageAnalysisResult {
   reference_id: string
   current_id: string
 
   width: number
   height: number
 
-  region_count: number
-  changed_pixels: number
-  changed_percent: number
+  mm_per_pixel: number
+  scale_source: 'sheet' | 'request'
 
-  mae: number
-  rmse: number
+  alignment_method: string
+  alignment_inliers: number
 
-  visualization_base64: string
+  shots: DetectedShot[]
+  metrics: ShotMetrics | null
+
+  notes: string[]
+
+  overlay_base64: string
   mask_base64: string
+  aligned_base64: string
 }
 
 async function mediaRequest(
@@ -161,12 +201,12 @@ export async function getImageContent(
   return await response.blob()
 }
 
-export async function compareImages(
+export async function analyzeImages(
   sessionId: string,
-  data: ComparisonRequest,
-): Promise<ComparisonResult> {
+  data: ImageAnalysisRequest,
+): Promise<ImageAnalysisResult> {
   const response = await mediaRequest(
-    `/sessions/${sessionId}/comparison`,
+    `/sessions/${sessionId}/image-analysis`,
     {
       method: 'POST',
 
@@ -178,5 +218,5 @@ export async function compareImages(
     },
   )
 
-  return await response.json() as ComparisonResult
+  return await response.json() as ImageAnalysisResult
 }

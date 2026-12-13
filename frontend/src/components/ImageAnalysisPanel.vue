@@ -7,11 +7,12 @@ import {
 } from 'vue'
 
 import {
-  compareImages,
+  analyzeImages,
   getImageContent,
   getSessionImages,
   uploadImage,
-  type ComparisonResult,
+  type ImageAnalysisRequest,
+  type ImageAnalysisResult,
   type MediaAsset,
 } from '../api/media'
 
@@ -24,6 +25,7 @@ type Role = 'reference' | 'current'
 type ViewMode =
   | 'result'
   | 'mask'
+  | 'aligned'
   | 'reference'
   | 'current'
 
@@ -49,8 +51,8 @@ const roles: Role[] = [
 ]
 
 const labels: Record<Role, string> = {
-  reference: 'Эталонное изображение',
-  current: 'Итоговое изображение',
+  reference: 'Эталон (чистая мишень)',
+  current: 'Снимок после стрельбы',
 }
 
 const viewModes: {
@@ -63,7 +65,11 @@ const viewModes: {
   },
   {
     id: 'mask',
-    label: 'Маска',
+    label: 'Маска отличий',
+  },
+  {
+    id: 'aligned',
+    label: 'Совмещённый снимок',
   },
   {
     id: 'reference',
@@ -71,7 +77,7 @@ const viewModes: {
   },
   {
     id: 'current',
-    label: 'Итоговое изображение',
+    label: 'Снимок',
   },
 ]
 
@@ -82,18 +88,55 @@ const images = ref<Record<Role, ImageSlot>>({
 
 const assets = ref<MediaAsset[]>([])
 
-const threshold = ref(30)
-const minArea = ref(20)
+// Необязательные поля хранятся строками: пустое значение
+// означает «определить автоматически».
+const mmPerPixel = ref('')
+const bulletDiameter = ref('')
+
+const minHoleDiameter = ref(2)
+const maxHoleDiameter = ref(30)
+const minIntensityDrop = ref(8)
 
 const busy = ref(false)
 const error = ref('')
 const operation = ref('')
 
-const result = ref<ComparisonResult | null>(null)
+const result = ref<ImageAnalysisResult | null>(null)
 
 const viewMode = ref<ViewMode>('result')
 
 let disposed = false
+
+function optionalPositive(
+  value: string,
+  max: number,
+): number | null | undefined {
+  // undefined — поле заполнено неверно, null — не задано.
+  const text = value.trim().replace(',', '.')
+
+  if (!text) return null
+
+  const number = Number(text)
+
+  return Number.isFinite(number) &&
+    number > 0 &&
+    number <= max
+    ? number
+    : undefined
+}
+
+const paramsValid = computed(() => (
+  optionalPositive(mmPerPixel.value, 100) !== undefined &&
+  optionalPositive(bulletDiameter.value, 50) !== undefined &&
+  Number.isFinite(minHoleDiameter.value) &&
+  Number.isFinite(maxHoleDiameter.value) &&
+  minHoleDiameter.value > 0 &&
+  maxHoleDiameter.value > minHoleDiameter.value &&
+  maxHoleDiameter.value <= 200 &&
+  Number.isFinite(minIntensityDrop.value) &&
+  minIntensityDrop.value >= 0 &&
+  minIntensityDrop.value <= 255
+))
 
 const canAnalyze = computed(() => {
   const reference = images.value.reference
@@ -103,14 +146,13 @@ const canAnalyze = computed(() => {
     !busy.value &&
     !!(reference.file || reference.id) &&
     !!(current.file || current.id) &&
-    Number.isInteger(threshold.value) &&
-    threshold.value >= 1 &&
-    threshold.value <= 255 &&
-    Number.isInteger(minArea.value) &&
-    minArea.value >= 1 &&
-    minArea.value <= 100000
+    paramsValid.value
   )
 })
+
+function pngUrl(base64: string) {
+  return 'data:image/png;base64,' + base64
+}
 
 const displayedImage = computed(() => {
   if (viewMode.value === 'reference') {
@@ -124,49 +166,85 @@ const displayedImage = computed(() => {
   if (!result.value) return ''
 
   if (viewMode.value === 'mask') {
-    return (
-      'data:image/png;base64,' +
-      result.value.mask_base64
-    )
+    return pngUrl(result.value.mask_base64)
   }
 
-  return (
-    'data:image/png;base64,' +
-    result.value.visualization_base64
-  )
+  if (viewMode.value === 'aligned') {
+    return pngUrl(result.value.aligned_base64)
+  }
+
+  return pngUrl(result.value.overlay_base64)
 })
+
+const alignmentLabels: Record<string, string> = {
+  'border+features': 'рамка и точки',
+  border: 'рамка',
+  features: 'точки',
+}
 
 const metricRows = computed(() => {
   const data = result.value
 
   if (!data) return []
 
-  return [
+  const metrics = data.metrics
+
+  const rows = [
     {
-      label: 'Областей изменений',
-      value: String(data.region_count),
-    },
-    {
-      label: 'Изменённых пикселей',
-      value: data.changed_pixels.toLocaleString('ru-RU'),
-    },
-    {
-      label: 'Доля изменений',
-      value: `${data.changed_percent} %`,
-    },
-    {
-      label: 'MAE',
-      value: data.mae.toFixed(4),
-    },
-    {
-      label: 'RMSE',
-      value: data.rmse.toFixed(4),
-    },
-    {
-      label: 'Разрешение',
-      value: `${data.width} × ${data.height}`,
+      label: 'Найдено пробоин',
+      value: String(data.shots.length),
     },
   ]
+
+  if (metrics) {
+    rows.push(
+      {
+        label: 'СТП по X, мм',
+        value: metrics.mean_x_mm.toFixed(2),
+      },
+      {
+        label: 'СТП по Y, мм',
+        value: metrics.mean_y_mm.toFixed(2),
+      },
+      {
+        label: 'Смещение СТП, мм',
+        value: metrics.displacement_mm.toFixed(2),
+      },
+      {
+        label: 'Средний радиус, мм',
+        value: metrics.mean_radius_mm.toFixed(2),
+      },
+      {
+        label: 'R50, мм',
+        value: metrics.r50_mm.toFixed(2),
+      },
+      {
+        label: 'Наибольший разброс, мм',
+        value: metrics.extreme_spread_mm.toFixed(2),
+      },
+      {
+        label: 'σ по X / по Y, мм',
+        value:
+          `${metrics.std_x_mm.toFixed(2)} / ` +
+          metrics.std_y_mm.toFixed(2),
+      },
+    )
+  }
+
+  rows.push(
+    {
+      label: 'Масштаб, мм/пикс.',
+      value: data.mm_per_pixel.toFixed(4),
+    },
+    {
+      label: 'Совмещение',
+      value:
+        alignmentLabels[data.alignment_method] ??
+        data.alignment_method,
+    },
+  )
+
+  return rows
 })
 
 function clearResult() {
@@ -342,16 +420,25 @@ async function analyze() {
 
     if (disposed) return
 
-    operation.value = 'Сравнение изображений…'
+    const request: ImageAnalysisRequest = {
+      reference_id: referenceId,
+      current_id: currentId,
+      min_hole_diameter_mm: minHoleDiameter.value,
+      max_hole_diameter_mm: maxHoleDiameter.value,
+      min_intensity_drop: minIntensityDrop.value,
+    }
 
-    const response = await compareImages(
+    const scale = optionalPositive(mmPerPixel.value, 100)
+    const bullet = optionalPositive(bulletDiameter.value, 50)
+
+    if (scale) request.mm_per_pixel = scale
+    if (bullet) request.bullet_diameter_mm = bullet
+
+    operation.value = 'Обработка изображений…'
+
+    const response = await analyzeImages(
       props.sessionId,
-      {
-        reference_id: referenceId,
-        current_id: currentId,
-        threshold: threshold.value,
-        min_area: minArea.value,
-      },
+      request,
     )
 
     if (disposed) return
@@ -397,12 +484,14 @@ onBeforeUnmount(() => {
       </h2>
 
       <p class="text-body-secondary">
-        Метод обработки — вычитание фона.
+        Метод обработки — совмещение снимка с эталоном,
+        вычитание эталона и поиск пробоин.
       </p>
 
       <p class="small text-body-secondary">
-        Выберите два пространственно совмещённых
-        изображения одинакового разрешения.
+        Загрузите снимок чистой мишени (эталон) и снимок той же
+        мишени после стрельбы. Разрешение и ракурс могут
+        отличаться, но лист должен быть виден целиком.
         Поддерживаются JPEG и PNG.
       </p>
 
@@ -518,33 +607,93 @@ onBeforeUnmount(() => {
           <div class="row g-3 mt-1">
             <div class="col-12 col-md-6">
               <label class="form-label">
-                Порог различия — {{ threshold }}
+                Масштаб эталона, мм на пиксель
               </label>
 
               <input
-                v-model.number="threshold"
-                class="form-range"
-                type="range"
-                min="1"
-                max="255"
+                v-model="mmPerPixel"
+                class="form-control"
+                type="text"
+                inputmode="decimal"
+                placeholder="Определить по рамке листа"
                 @input="clearResult"
               />
+
+              <div class="form-text">
+                Нужен, только если рамка листа на эталоне
+                не находится.
+              </div>
             </div>
 
             <div class="col-12 col-md-6">
               <label class="form-label">
-                Минимальная площадь, пикс.
+                Диаметр пули, мм
               </label>
 
               <input
-                v-model.number="minArea"
+                v-model="bulletDiameter"
                 class="form-control"
-                type="number"
-                min="1"
-                max="100000"
+                type="text"
+                inputmode="decimal"
+                placeholder="Калибр сессии"
                 @input="clearResult"
               />
             </div>
+
+            <div class="col-12 col-md-4">
+              <label class="form-label">
+                Мин. диаметр пробоины, мм
+              </label>
+
+              <input
+                v-model.number="minHoleDiameter"
+                class="form-control"
+                type="number"
+                min="0.1"
+                step="0.5"
+                @input="clearResult"
+              />
+            </div>
+
+            <div class="col-12 col-md-4">
+              <label class="form-label">
+                Макс. диаметр пробоины, мм
+              </label>
+
+              <input
+                v-model.number="maxHoleDiameter"
+                class="form-control"
+                type="number"
+                min="1"
+                max="200"
+                step="0.5"
+                @input="clearResult"
+              />
+            </div>
+
+            <div class="col-12 col-md-4">
+              <label class="form-label">
+                Мин. перепад яркости
+              </label>
+
+              <input
+                v-model.number="minIntensityDrop"
+                class="form-control"
+                type="number"
+                min="0"
+                max="255"
+                @input="clearResult"
+              />
+            </div>
+          </div>
+
+          <div
+            v-if="!paramsValid"
+            class="text-danger small mt-2"
+          >
+            Проверьте значения параметров: максимальный диаметр
+            должен быть больше минимального, масштаб и диаметр
+            пули — положительными числами.
           </div>
         </details>
 
@@ -617,7 +766,7 @@ onBeforeUnmount(() => {
               <img
                 :src="displayedImage"
                 class="result-image"
-                alt="Результат сравнения"
+                alt="Результат обработки"
               />
             </div>
 
@@ -625,15 +774,25 @@ onBeforeUnmount(() => {
               v-if="viewMode === 'result'"
               class="small text-body-secondary mt-2"
             >
-              Оранжевым цветом выделены
-              изменившиеся области изображения.
+              Красные окружности — найденные пробоины,
+              зелёный крест — точка прицеливания, точка «STP» —
+              средняя точка попадания, жёлтая окружность — R50.
+              Изображение показано в системе координат эталона.
+            </div>
+
+            <div
+              v-for="note in result.notes"
+              :key="note"
+              class="alert alert-warning py-2 mt-2 mb-0"
+            >
+              {{ note }}
             </div>
           </div>
 
           <div class="col-12 col-lg-4">
             <div class="card card-body">
               <h3 class="h6 mb-3">
-                Показатели сравнения
+                Показатели
               </h3>
 
               <table
@@ -662,26 +821,73 @@ onBeforeUnmount(() => {
             </div>
 
             <a
-              :href="
-                'data:image/png;base64,' +
-                result.visualization_base64
-              "
-              download="comparison.png"
+              :href="pngUrl(result.overlay_base64)"
+              download="result.png"
               class="btn btn-outline-dark w-100 mt-3"
             >
               Скачать результат
             </a>
 
             <a
-              :href="
-                'data:image/png;base64,' +
-                result.mask_base64
-              "
+              :href="pngUrl(result.mask_base64)"
               download="mask.png"
               class="btn btn-outline-secondary w-100 mt-2"
             >
               Скачать маску
             </a>
+          </div>
+        </div>
+
+        <div
+          v-if="result.shots.length"
+          class="mt-4"
+        >
+          <h3 class="h6 mb-2">
+            Пробоины
+          </h3>
+
+          <div class="table-responsive">
+            <table
+              class="table table-sm align-middle mb-1"
+            >
+              <thead>
+                <tr>
+                  <th scope="col">№</th>
+                  <th scope="col" class="text-end">
+                    X, мм
+                  </th>
+                  <th scope="col" class="text-end">
+                    Y, мм
+                  </th>
+                  <th scope="col" class="text-end">
+                    Уверенность
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody>
+                <tr
+                  v-for="shot in result.shots"
+                  :key="shot.number"
+                >
+                  <td>{{ shot.number }}</td>
+                  <td class="text-end">
+                    {{ shot.x_mm.toFixed(2) }}
+                  </td>
+                  <td class="text-end">
+                    {{ shot.y_mm.toFixed(2) }}
+                  </td>
+                  <td class="text-end">
+                    {{ Math.round(shot.confidence * 100) }} %
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="small text-body-secondary">
+            Координаты — относительно точки прицеливания,
+            ось X вправо, ось Y вниз.
           </div>
         </div>
       </template>
