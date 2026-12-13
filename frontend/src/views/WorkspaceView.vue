@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { api, signOut, statusName, token, type Session } from '../api'
-import CameraPanel from '../components/CameraPanel.vue'
+import CameraPanel from '../components/VideoPanel.vue'
 import { useTask } from '../useTask'
 
 interface SessionMetrics {

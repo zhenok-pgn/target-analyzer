@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { api, statusName, type Profile, type Session } from '../api.ts'
-import SessionReview from '../components/ShotEditor.vue'
+import SessionReview from '../components/SessionReview.vue'
 import { useTask } from '../useTask.ts'
 
 const router = useRouter()
